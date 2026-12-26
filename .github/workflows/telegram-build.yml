@@ -1,0 +1,471 @@
+name: Build Telegram iOS 26 Liquid Glass APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'Nama Aplikasi Android'
+        required: false
+        default: 'Telegram iOS 26'
+        type: string
+      package_id:
+        description: 'Application ID / Package Name Android'
+        required: false
+        default: 'id.mdkios.telegram.ios26'
+        type: string
+      version_name:
+        description: 'Versi Aplikasi (contoh: 13.4.6)'
+        required: false
+        default: '13.4.6'
+        type: string
+      version_code:
+        description: 'Version Code (angka bulat positif)'
+        required: false
+        default: '7421'
+        type: string
+      source_repo:
+        description: 'URL repository base Telegram Android (default: DrKLO/Telegram)'
+        required: false
+        default: 'https://github.com/DrKLO/Telegram.git'
+        type: string
+      api_id:
+        description: 'Telegram API_ID dari my.telegram.org (opsional)'
+        required: false
+        default: ''
+        type: string
+      api_hash:
+        description: 'Telegram API_HASH dari my.telegram.org (opsional)'
+        required: false
+        default: ''
+        type: string
+      glass_preset:
+        description: 'Preset Liquid Glass iOS 26 (ios26-crystal, ios26-frosted, ios26-tinted)'
+        required: false
+        default: 'ios26-crystal'
+        type: choice
+        options:
+          - ios26-crystal
+          - ios26-frosted
+          - ios26-tinted
+      force_liquid_glass:
+        description: 'Paksa aktifkan Liquid Glass & Blur di semua kelas HP (true/false)'
+        required: false
+        default: 'true'
+        type: string
+      abi_target:
+        description: 'Target ABI CPU (arm64-only lebih cepat & kecil, arm-both, atau all)'
+        required: false
+        default: 'arm64-only'
+        type: choice
+        options:
+          - arm64-only
+          - arm-both
+          - all
+      build_variant:
+        description: 'Varian Build (standalone atau release)'
+        required: false
+        default: 'standalone'
+        type: choice
+        options:
+          - standalone
+          - release
+      use_keystore:
+        description: 'Gunakan release keystore (.jks) untuk signing APK (true/false)'
+        required: false
+        default: 'false'
+        type: string
+      keystore_base64:
+        description: 'Base64 file keystore (.jks)'
+        required: false
+        default: ''
+        type: string
+      store_password:
+        description: 'Store password keystore'
+        required: false
+        default: ''
+        type: string
+      key_alias:
+        description: 'Key alias keystore'
+        required: false
+        default: 'upload'
+        type: string
+      key_password:
+        description: 'Key password keystore'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_API_LEVEL: '36'
+  ANDROID_BUILD_TOOLS: '36.0.0'
+  ANDROID_NDK_VERSION: '27.2.12479018'
+  CMAKE_VERSION: '3.22.1'
+
+jobs:
+  build:
+    name: Build Telegram iOS 26 Liquid Glass APK (${{ inputs.glass_preset || 'ios26-crystal' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Siapkan Ruang Disk Runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Siapkan Android SDK 36, NDK 27 & CMake
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" \
+            "platforms;android-${ANDROID_API_LEVEL}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          sudo apt-get update -q
+          sudo apt-get install -y -q imagemagick ninja-build
+
+      - name: Clone Base Aplikasi Telegram (DrKLO/Telegram)
+        env:
+          INPUT_SOURCE_REPO: ${{ inputs.source_repo || 'https://github.com/DrKLO/Telegram.git' }}
+        run: |
+          if [ ! -d "telegram_source/TMessagesProj" ]; then
+            echo "Mengambil base source Telegram dari $INPUT_SOURCE_REPO..."
+            git clone --depth 1 --recurse-submodules --shallow-submodules "$INPUT_SOURCE_REPO" telegram_source
+          fi
+          ls -la telegram_source
+
+      - name: Siapkan Keystore Signing APK
+        env:
+          INPUT_USE_KEYSTORE: ${{ inputs.use_keystore || 'false' }}
+          INPUT_KEYSTORE_B64: ${{ inputs.keystore_base64 || '' }}
+          INPUT_STORE_PASSWORD: ${{ inputs.store_password || 'android' }}
+          INPUT_KEY_ALIAS: ${{ inputs.key_alias || 'androidkey' }}
+          INPUT_KEY_PASSWORD: ${{ inputs.key_password || 'android' }}
+        run: |
+          mkdir -p telegram_source/TMessagesProj/config
+          KS_PATH="telegram_source/TMessagesProj/config/release.keystore"
+          if [ "$INPUT_USE_KEYSTORE" = "true" ] && [ -n "$INPUT_KEYSTORE_B64" ]; then
+            echo "$INPUT_KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            echo "Release keystore (.jks) kustom dipasang."
+          elif [ ! -f "$KS_PATH" ]; then
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -storetype JKS \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias "${INPUT_KEY_ALIAS:-androidkey}" \
+              -storepass "${INPUT_STORE_PASSWORD:-android}" \
+              -keypass "${INPUT_KEY_PASSWORD:-android}" \
+              -dname "CN=Telegram iOS 26, OU=Mobile, O=MdKios, L=Jakarta, ST=DKI, C=ID"
+            echo "Default signing keystore dibuat."
+          fi
+
+      - name: Terapkan Transformasi UI Telegram iOS 26 Liquid Glass
+        env:
+          INPUT_APP_NAME: ${{ inputs.app_name || 'Telegram iOS 26' }}
+          INPUT_PACKAGE_ID: ${{ inputs.package_id || 'id.mdkios.telegram.ios26' }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name || '13.4.6' }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code || '7421' }}
+          INPUT_API_ID: ${{ inputs.api_id || '' }}
+          INPUT_API_HASH: ${{ inputs.api_hash || '' }}
+          IOS26_GLASS_PRESET: ${{ inputs.glass_preset || 'ios26-crystal' }}
+          INPUT_FORCE_LIQUID_GLASS: ${{ inputs.force_liquid_glass || 'true' }}
+          INPUT_ABI_TARGET: ${{ inputs.abi_target || 'arm64-only' }}
+          INPUT_USE_KEYSTORE: ${{ inputs.use_keystore || 'false' }}
+          INPUT_STORE_PASSWORD: ${{ inputs.store_password || '' }}
+          INPUT_KEY_ALIAS: ${{ inputs.key_alias || '' }}
+          INPUT_KEY_PASSWORD: ${{ inputs.key_password || '' }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+
+          const rootDir = path.resolve('telegram_source');
+          const presetName = (process.env.IOS26_GLASS_PRESET || 'ios26-crystal').trim();
+          const PRESETS = {
+            'ios26-crystal': { dispersion: 0.036, specular: 0.28, rimGlow: 0.19, refractScale: 1.18, thicknessScale: 1.12, bubbleRadius: 20 },
+            'ios26-frosted': { dispersion: 0.022, specular: 0.20, rimGlow: 0.14, refractScale: 1.05, thicknessScale: 1.05, bubbleRadius: 20 },
+            'ios26-tinted':  { dispersion: 0.030, specular: 0.24, rimGlow: 0.17, refractScale: 1.12, thicknessScale: 1.10, bubbleRadius: 19 },
+          };
+          const preset = PRESETS[presetName] || PRESETS['ios26-crystal'];
+
+          const appName = (process.env.INPUT_APP_NAME || 'Telegram iOS 26').trim() || 'Telegram iOS 26';
+          const packageId = (process.env.INPUT_PACKAGE_ID || 'id.mdkios.telegram.ios26').trim() || 'id.mdkios.telegram.ios26';
+          const versionName = (process.env.INPUT_VERSION_NAME || '13.4.6').trim() || '13.4.6';
+          const versionCode = (process.env.INPUT_VERSION_CODE || '7421').trim() || '7421';
+          const apiId = (process.env.INPUT_API_ID || '').trim();
+          const apiHash = (process.env.INPUT_API_HASH || '').trim();
+          const abiTarget = (process.env.INPUT_ABI_TARGET || 'arm64-only').trim();
+          const forceLiquidGlass = (process.env.INPUT_FORCE_LIQUID_GLASS || 'true') === 'true';
+          const useKeystore = (process.env.INPUT_USE_KEYSTORE || 'false') === 'true';
+
+          const readText = (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+          const writeText = (p, c) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, c, 'utf8'); };
+          const xmlEscape = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, "\\'");
+
+          // 1. gradle.properties
+          const gpPath = path.join(rootDir, 'gradle.properties');
+          let gp = readText(gpPath) || '';
+          const setProp = (k, v) => {
+            const re = new RegExp(`^${k}=.*$`, 'm');
+            gp = re.test(gp) ? gp.replace(re, `${k}=${v}`) : `${gp}\n${k}=${v}\n`;
+          };
+          setProp('APP_VERSION_NAME', versionName);
+          setProp('APP_VERSION_CODE', versionCode);
+          setProp('APP_PACKAGE', packageId);
+          setProp('org.gradle.jvmargs', '-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8');
+          if (useKeystore) {
+            if (process.env.INPUT_STORE_PASSWORD) setProp('RELEASE_STORE_PASSWORD', process.env.INPUT_STORE_PASSWORD);
+            if (process.env.INPUT_KEY_ALIAS) setProp('RELEASE_KEY_ALIAS', process.env.INPUT_KEY_ALIAS);
+            if (process.env.INPUT_KEY_PASSWORD) setProp('RELEASE_KEY_PASSWORD', process.env.INPUT_KEY_PASSWORD);
+          }
+          writeText(gpPath, gp);
+
+          // 2. ABI filters
+          const abiList = abiTarget === 'arm64-only'
+            ? '"arm64-v8a"'
+            : abiTarget === 'arm-both'
+              ? '"armeabi-v7a", "arm64-v8a"'
+              : '"armeabi-v7a", "arm64-v8a", "x86", "x86_64"';
+          for (const mod of ['TMessagesProj_App', 'TMessagesProj_AppStandalone']) {
+            const gPath = path.join(rootDir, mod, 'build.gradle');
+            let src = readText(gPath);
+            if (!src) continue;
+            src = src.replace(/abiFilters\s+"armeabi-v7a",\s*"arm64-v8a",\s*"x86",\s*"x86_64"/g, `abiFilters ${abiList}`);
+            src = src.replace(/ndk\.debugSymbolLevel\s*=\s*'FULL'/g, "ndk.debugSymbolLevel = 'NONE'");
+            writeText(gPath, src);
+          }
+
+          // 3. google-services.json package sync
+          const desiredPkgs = [packageId, `${packageId}.beta`, `${packageId}.web`];
+          for (const rel of ['TMessagesProj/google-services.json', 'TMessagesProj_App/google-services.json', 'TMessagesProj_AppStandalone/google-services.json']) {
+            const gsPath = path.join(rootDir, rel);
+            const raw = readText(gsPath);
+            if (!raw) continue;
+            try {
+              const json = JSON.parse(raw);
+              if (!Array.isArray(json.client) || !json.client.length) continue;
+              const tpl = json.client[0];
+              const existing = new Set(json.client.map((c) => c?.client_info?.android_client_info?.package_name).filter(Boolean));
+              for (const pkg of desiredPkgs) {
+                if (!existing.has(pkg)) {
+                  const clone = JSON.parse(JSON.stringify(tpl));
+                  if (clone.client_info && clone.client_info.android_client_info) {
+                    clone.client_info.android_client_info.package_name = pkg;
+                  }
+                  json.client.push(clone);
+                  existing.add(pkg);
+                }
+              }
+              writeText(gsPath, JSON.stringify(json, null, 2));
+            } catch (_) {}
+          }
+
+          // 4. BuildVars.java (API_ID / API_HASH & fork flags)
+          const bvPath = path.join(rootDir, 'TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java');
+          let bv = readText(bvPath);
+          if (bv) {
+            if (apiId && /^\d+$/.test(apiId)) bv = bv.replace(/public static int APP_ID\s*=\s*\d+;/, `public static int APP_ID = ${apiId};`);
+            if (apiHash) bv = bv.replace(/public static String APP_HASH\s*=\s*"[^"]*";/, `public static String APP_HASH = "${apiHash.replace(/["\\]/g, '')}";`);
+            if (packageId !== 'org.telegram.messenger') {
+              bv = bv.replace(/public static boolean SUPPORTS_PASSKEYS\s*=\s*true;/, 'public static boolean SUPPORTS_PASSKEYS = false;');
+              bv = bv.replace(/public static boolean SUPPORTS_FPNV\s*=\s*true;/, 'public static boolean SUPPORTS_FPNV = false;');
+              bv = bv.replace(/public static boolean CHECK_UPDATES\s*=\s*true;/, 'public static boolean CHECK_UPDATES = false;');
+            }
+            writeText(bvPath, bv);
+          }
+
+          // 5. AppName in strings.xml
+          const strPath = path.join(rootDir, 'TMessagesProj/src/main/res/values/strings.xml');
+          let strXml = readText(strPath);
+          if (strXml) {
+            const esc = xmlEscape(appName);
+            strXml = strXml.replace(/<string name="AppName">[^<]*<\/string>/, `<string name="AppName">${esc}</string>`);
+            strXml = strXml.replace(/<string name="AppNameBeta">[^<]*<\/string>/, `<string name="AppNameBeta">${esc} Beta</string>`);
+            writeText(strPath, strXml);
+          }
+
+          // 6. iOS 26 Liquid Glass AGSL Shader (chromatic dispersion + specular Fresnel rim)
+          const shaderPath = path.join(rootDir, 'TMessagesProj/src/main/res/raw/liquid_glass_shader.agsl');
+          if (fs.existsSync(shaderPath)) {
+            const ios26Shader = `uniform shader img;
+
+          uniform float2 center;
+          uniform float2 size;
+          uniform float4 radius;
+          uniform float thickness;
+          uniform float refract_index;
+          uniform float refract_intensity;
+          uniform float4 foreground_color_premultiplied;
+
+          const half IOS26_DISPERSION = ${preset.dispersion.toFixed(3)};
+          const half IOS26_SPECULAR_STRENGTH = ${preset.specular.toFixed(3)};
+          const half IOS26_RIM_GLOW = ${preset.rimGlow.toFixed(3)};
+
+          half sdfRect(half2 p, half4 r) {
+            r.xy = (p.x > 0.0) ? r.xy : r.zw;
+            r.x  = (p.y > 0.0) ? r.x  : r.y;
+            half2 q = abs(p) - size + r.x;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r.x;
+          }
+
+          half4 srcOver(half4 src, half4 dst) {
+            half3 outRGB = (src.rgb + dst.rgb * (1.0 - src.a));
+            float outA = src.a + (1.0 - src.a) * dst.a;
+            return half4(outRGB, outA);
+          }
+
+          half4 main(in float2 fragCoord) {
+            half2 p = fragCoord - center;
+            half sdRaw = sdfRect(p, radius);
+            half sd = min(sdRaw, 0.0);
+            half sdX = sdfRect(p + half2(1.0, 0.0), radius);
+            half sdY = sdfRect(p + half2(0.0, 1.0), radius);
+
+            half safeThickness = max(thickness, 1.0);
+            half n_cos = max(safeThickness + sd, 0.0) / safeThickness;
+            half n_cos2 = n_cos * n_cos;
+            half n_sin = sqrt(max(1.0 - n_cos2, 0.0001));
+            half3 normal = normalize(half3((sdX - sdRaw) * n_cos, (sdY - sdRaw) * n_cos, n_sin));
+
+            half3 refract_vec = refract(half3(0.0, 0.0, -1.0), normal, 1.0 / refract_index);
+            half h = sd < -safeThickness ? safeThickness : sqrt(max(sd * (-2.0 * safeThickness - sd), 0.0));
+            half refract_length = (h + 8.0 * safeThickness) / max(-refract_vec.z, 0.05);
+
+            half2 baseOffset = refract_vec.xy * refract_length * refract_intensity;
+            half2 uvMin = center - size + 0.5;
+            half2 uvMax = center + size - 0.5;
+
+            half rimFactor = smoothstep(-safeThickness, 0.0, sd);
+            half disp = rimFactor * IOS26_DISPERSION;
+            half2 uvR = clamp(fragCoord + baseOffset * (1.0 + disp), uvMin, uvMax);
+            half2 uvG = clamp(fragCoord + baseOffset, uvMin, uvMax);
+            half2 uvB = clamp(fragCoord + baseOffset * (1.0 - disp), uvMin, uvMax);
+
+            half4 sR = img.eval(uvR);
+            half4 sG = img.eval(uvG);
+            half4 sB = img.eval(uvB);
+            half4 refracted = half4(sR.r, sG.g, sB.b, sG.a);
+
+            half fresnel = pow(clamp(1.0 - n_sin, 0.0, 1.0), 2.1) * rimFactor;
+            half3 lightDir = normalize(half3(-0.55, -0.78, 0.28));
+            half spec = pow(max(dot(normal, lightDir), 0.0), 5.0) * IOS26_SPECULAR_STRENGTH * rimFactor;
+            half rimHighlight = clamp(fresnel * IOS26_RIM_GLOW + spec, 0.0, 0.42);
+
+            half4 glass = srcOver(half4(foreground_color_premultiplied), refracted);
+            glass.rgb = clamp(glass.rgb + half3(rimHighlight), 0.0, 1.0);
+            return glass;
+          }
+          `;
+            writeText(shaderPath, ios26Shader);
+          }
+
+          // 7. LiquidGlassEffect.java refraction & thickness scaling
+          const effectPath = path.join(rootDir, 'TMessagesProj/src/main/java/org/telegram/ui/Components/blur3/LiquidGlassEffect.java');
+          let effectSrc = readText(effectPath);
+          if (effectSrc) {
+            effectSrc = effectSrc.replace(
+              'shader.setFloatUniform("thickness", thickness * scale);',
+              `shader.setFloatUniform("thickness", thickness * scale * ${preset.thicknessScale.toFixed(2)}f);`
+            );
+            effectSrc = effectSrc.replace(
+              'shader.setFloatUniform("refract_intensity", this.intensity = intensity);',
+              `shader.setFloatUniform("refract_intensity", (this.intensity = intensity) * ${preset.refractScale.toFixed(2)}f);`
+            );
+            writeText(effectPath, effectSrc);
+          }
+
+          // 8. LiteMode.java: force-enable FLAG_LIQUID_GLASS & FLAG_CHAT_BLUR
+          if (forceLiquidGlass) {
+            const litePath = path.join(rootDir, 'TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java');
+            let lite = readText(litePath);
+            if (lite) {
+              for (const presetKey of ['PRESET_LOW', 'PRESET_MEDIUM', 'PRESET_HIGH']) {
+                const re = new RegExp(`public static int ${presetKey} = \\(\\s*([\\s\\S]*?)\\s*\\);`);
+                lite = lite.replace(re, (m, inner) => {
+                  if (inner.includes('FLAG_LIQUID_GLASS')) return m;
+                  const addBlur = inner.includes('FLAG_CHAT_BLUR') ? '' : ' |\n        FLAG_CHAT_BLUR';
+                  return `public static int ${presetKey} = (\n        ${inner.trim()}${addBlur} |\n        FLAG_LIQUID_GLASS\n    );`;
+                });
+              }
+              lite = lite.replace(/defaultValue &=~\s*FLAG_LIQUID_GLASS;/g, 'defaultValue |= FLAG_LIQUID_GLASS | FLAG_CHAT_BLUR;');
+              writeText(litePath, lite);
+            }
+          }
+
+          // 9. SharedConfig.java: iOS 26 rounded bubble radius
+          const scPath = path.join(rootDir, 'TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java');
+          let sc = readText(scPath);
+          if (sc) {
+            sc = sc.replace(/public static int bubbleRadius = \d+;/, `public static int bubbleRadius = ${preset.bubbleRadius};`);
+            sc = sc.replace(/bubbleRadius = preferences\.getInt\("bubbleRadius",\s*\d+\);/, `bubbleRadius = preferences.getInt("bubbleRadius", ${preset.bubbleRadius});`);
+            writeText(scPath, sc);
+          }
+
+          // 10. Custom logo if uploaded from Dash Admin MdKios
+          const customLogo = path.resolve('telegram_client/assets/branding/logo.png');
+          if (fs.existsSync(customLogo)) {
+            const resDir = path.join(rootDir, 'TMessagesProj/src/main/res');
+            for (const [folder, size] of [['mipmap-mdpi', 48], ['mipmap-hdpi', 72], ['mipmap-xhdpi', 96], ['mipmap-xxhdpi', 144], ['mipmap-xxxhdpi', 192]]) {
+              const dir = path.join(resDir, folder);
+              if (!fs.existsSync(dir)) continue;
+              const out = path.join(dir, 'ic_launcher.png');
+              try {
+                execFileSync('convert', [customLogo, '-resize', `${size}x${size}^`, '-gravity', 'center', '-extent', `${size}x${size}`, out]);
+              } catch (_) {
+                fs.copyFileSync(customLogo, out);
+              }
+            }
+          }
+          console.log('Transformasi Telegram iOS 26 Liquid Glass selesai:', { appName, packageId, presetName, abiTarget, forceLiquidGlass });
+          EOF
+
+      - name: Build APK Telegram iOS 26 Liquid Glass
+        working-directory: telegram_source
+        env:
+          INPUT_BUILD_VARIANT: ${{ inputs.build_variant || 'standalone' }}
+        run: |
+          chmod +x gradlew
+          if [ "$INPUT_BUILD_VARIANT" = "release" ]; then
+            ./gradlew :TMessagesProj_App:assembleAfatRelease --no-daemon --stacktrace
+          else
+            ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --no-daemon --stacktrace
+          fi
+
+      - name: Kumpulkan APK Hasil Build
+        env:
+          INPUT_APP_NAME: ${{ inputs.app_name || 'Telegram-iOS26' }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name || '13.4.6' }}
+        run: |
+          mkdir -p out_apk
+          APK_FOUND=$(find telegram_source/TMessagesProj_AppStandalone/build/outputs/apk telegram_source/TMessagesProj_App/build/outputs/apk -type f -name '*.apk' 2>/dev/null | head -n 1 || true)
+          if [ -z "$APK_FOUND" ]; then
+            echo "ERROR: APK hasil build tidak ditemukan!"
+            exit 1
+          fi
+          SAFE_NAME=$(echo "$INPUT_APP_NAME" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')
+          OUT_FILE="out_apk/${SAFE_NAME:-Telegram-iOS26}-v${INPUT_VERSION_NAME}-liquid-glass.apk"
+          cp "$APK_FOUND" "$OUT_FILE"
+          ls -lh "$OUT_FILE"
+
+      - name: Upload Artifact APK Telegram iOS 26
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-ios26-apk
+          path: out_apk/*.apk
+          retention-days: 7
+          if-no-files-found: error
